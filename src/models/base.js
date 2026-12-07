@@ -201,7 +201,9 @@ export const ModelConnection = (name, idProp, MapConstructor, ListConstructor) =
     if (alias) { alias(obj); }
   }
 
-  Cornea.on(`${name} base:ValueChange`, (obj) => {
+  // Applies a base:ValueChange to the instance it's for, if one is loaded. Tests call it
+  // directly: loginAndRender's cleanup removes every Cornea listener, this one included.
+  connection.receiveValueChange = (obj) => {
     aliasProperties(`${name} base:ValueChange`, obj);
 
     const instance = connection.instanceStore.get(obj['base:address']);
@@ -219,7 +221,8 @@ export const ModelConnection = (name, idProp, MapConstructor, ListConstructor) =
       const update = typeof instance.filterServerUpdate === 'function' ? instance.filterServerUpdate(obj) : obj;
       connection.updateInstance(update);
     }
-  });
+  };
+  Cornea.on(`${name} base:ValueChange`, connection.receiveValueChange);
 
   Cornea.on(`${name} base:Added`, (obj) => {
     aliasProperties(`${name} base:Added`, obj);

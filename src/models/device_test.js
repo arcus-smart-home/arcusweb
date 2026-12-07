@@ -23,7 +23,6 @@ import canMap from 'can-map';
 import config from 'i2web/config';
 import Errors from 'i2web/plugins/errors';
 import addAppState from 'i2web/test/util/addAppState';
-import Cornea from 'i2web/cornea/';
 import switchDevices from 'i2web/models/fixtures/data/device/switches.json';
 import thermostats from 'i2web/models/fixtures/data/device/thermostats.json';
 import temperatureConverter from 'i2web/plugins/temperature-converter';
@@ -146,7 +145,7 @@ describe('i2web/models/device', function device() {
     // Pushes the thermostat reporting its heat setpoint, which the platform keeps to a
     // tenth of a degree C
     function report(fahrenheit) {
-      Cornea.emit('dev base:ValueChange', {
+      Device.connection.receiveValueChange({
         'base:address': dev.attr('base:address'),
         [heat]: Math.round(temperatureConverter(fahrenheit, 'C') * 10) / 10,
       });
