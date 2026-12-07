@@ -214,8 +214,10 @@ export const ModelConnection = (name, idProp, MapConstructor, ListConstructor) =
       //     (this doesn't produce a value change event since it's the same value)
       canEvent.trigger.call(instance, 'base:ValueChange', [obj]);
 
-      // update state of the model
-      connection.updateInstance(obj);
+      // update state of the model, minus anything the model keeps from server updates for now
+      // eg. a thermostat setpoint the user is still changing (see Device.filterServerUpdate)
+      const update = typeof instance.filterServerUpdate === 'function' ? instance.filterServerUpdate(obj) : obj;
+      connection.updateInstance(update);
     }
   });
 
