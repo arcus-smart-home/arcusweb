@@ -70,6 +70,15 @@ import ValveCapability from 'i2web/models/capability/Valve';
 import WaterHeaterCapability from 'i2web/models/capability/WaterHeater';
 import WifiCapability from 'i2web/models/capability/WiFi';
 
+// Thermostat setpoints that server updates leave alone while the user is changing them
+// (see holdSetpoint)
+const SETPOINT_ATTRIBUTES = ['therm:heatsetpoint', 'therm:coolsetpoint'];
+
+// How long after the user's last change to a setpoint a server update may not replace it.
+// It covers the save's debounce (1 to 2 s), the round trip and the thermostat reporting
+// the setpoint back, which Z-Wave drivers ask for 2 to 4 s after sending it.
+export const SETPOINT_HOLD_MS = 10000;
+
 const Device = mixinCapabilitiesBase.extend('Device', {
   /**
    * @property {Object} i2web/models/device.static.metadata metadata
@@ -143,6 +152,13 @@ const Device = mixinCapabilitiesBase.extend('Device', {
     this.attr('_capabilityPlugins', plugins.map((p) => {
       return { attribute: p, capability: capabilityPlugins[p] };
     }));
+
+    // server updates set _updateSource (see connections/merge-data), so anything else is the user's change
+    this.bind('change', (ev, attr) => {
+      if (this._updateSource !== 'server' && SETPOINT_ATTRIBUTES.indexOf(attr) !== -1) {
+        this.holdSetpoint(attr);
+      }
+    });
   },
   define: {
     /**
@@ -1349,6 +1365,78 @@ const Device = mixinCapabilitiesBase.extend('Device', {
   */
   hasConfigurator(configurator) {
     return this.attr('configurators').indexOf(configurator) !== -1;
+  },
+  /**
+  * @function holdSetpoint
+  * @parent i2web/models/device
+  * @param {String} attr 'therm:heatsetpoint' or 'therm:coolsetpoint'
+  *
+  * Keeps server updates from replacing a setpoint the user just changed, until the
+  * thermostat reports the user's value or SETPOINT_HOLD_MS pass without another change.
+  * A thermostat reports a setpoint a few seconds after it's sent, so while the user steps
+  * it from 65 to 72 a report can arrive for 68, a step that was saved on the way. Applying
+  * it would move the controls back under the user and then save 68.
+  */
+  holdSetpoint(attr) {
+    if (!this._setpointHolds) {
+      this._setpointHolds = {};
+    }
+    const hold = this._setpointHolds[attr] || {};
+    clearTimeout(hold.timer);
+    hold.timer = setTimeout(() => this.endSetpointHold(attr, true), SETPOINT_HOLD_MS);
+    this._setpointHolds[attr] = hold;
+  },
+  /**
+  * @function endSetpointHold
+  * @parent i2web/models/device
+  * @param {String} attr 'therm:heatsetpoint' or 'therm:coolsetpoint'
+  * @param {Boolean} applyReported Whether to apply the last value the hold kept out
+  *
+  * Ends a [i2web/models/device.holdSetpoint hold].
+  */
+  endSetpointHold(attr, applyReported) {
+    const hold = this._setpointHolds && this._setpointHolds[attr];
+    if (!hold) {
+      return;
+    }
+    clearTimeout(hold.timer);
+    delete this._setpointHolds[attr];
+    // The thermostat never reported the user's value (it may have clamped it, or someone
+    // changed it at the thermostat), so show what it has
+    if (applyReported && hold.hasOwnProperty('reported')) {
+      this._updateSource = 'server';
+      this.attr(attr, hold.reported);
+      this._updateSource = null;
+    }
+  },
+  /**
+  * @function filterServerUpdate
+  * @parent i2web/models/device
+  * @param {Object} update The attributes of a base:ValueChange for this device
+  * @return {Object} The attributes to apply
+  *
+  * Leaves out of a server update the setpoints that are
+  * [i2web/models/device.holdSetpoint held]. A report of the user's value is kept and
+  * ends the hold.
+  */
+  filterServerUpdate(update) {
+    const holds = this._setpointHolds;
+    const held = holds ? Object.keys(holds).filter(attr => update.hasOwnProperty(attr)) : [];
+    if (held.length === 0) {
+      return update;
+    }
+    const filtered = Object.assign({}, update);
+    held.forEach((attr) => {
+      // Compare whole degrees F, as the controls show them: 72°F is sent as 22.22°C and
+      // comes back from the thermostat as 22.2°C
+      if (temperatureConverter(update[attr]) === temperatureConverter(this.attr(attr))) {
+        this.endSetpointHold(attr, false);
+      } else {
+        holds[attr].reported = update[attr];
+        delete filtered[attr];
+      }
+    });
+    return filtered;
   },
   /**
   * @function toggleOnOff

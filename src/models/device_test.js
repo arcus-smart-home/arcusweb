@@ -18,12 +18,15 @@ import 'mocha/mocha';
 import assert from 'chai';
 import sinon from 'sinon';
 import fixture from 'can-fixture/';
+import llx from 'lolex';
 import canMap from 'can-map';
 import config from 'i2web/config';
 import Errors from 'i2web/plugins/errors';
 import addAppState from 'i2web/test/util/addAppState';
 import switchDevices from 'i2web/models/fixtures/data/device/switches.json';
-import Device from 'i2web/models/device';
+import thermostats from 'i2web/models/fixtures/data/device/thermostats.json';
+import temperatureConverter from 'i2web/plugins/temperature-converter';
+import Device, { SETPOINT_HOLD_MS } from 'i2web/models/device';
 
 const url = `POST ${config.apiUrl.replace(/\/$/, '')}/prodcat/GetProduct`;
 
@@ -116,6 +119,83 @@ describe('i2web/models/device', function device() {
         assert.equal(Errors.log.args.map(args => String(args[0])).join('; '), '', 'nothing is logged');
         assert.equal(dev.attr('productName'), 'Springs Window Fashions Remote');
       }, done);
+    });
+  });
+
+  describe('thermostat setpoints', function setpointTests() {
+    const heat = 'therm:heatsetpoint';
+    let clock;
+    let dev;
+
+    beforeEach(function beforeEach() {
+      clock = llx.install();
+      deviceCount += 1;
+      const id = `setpoint-test-${deviceCount}`;
+      dev = new Device(Object.assign({}, thermostats[0], {
+        'base:id': id,
+        'base:address': `DRIV:dev:${id}`,
+        [heat]: temperatureConverter(65, 'C'),
+      }));
+    });
+
+    afterEach(function afterEach() {
+      clock.uninstall();
+    });
+
+    // Pushes the thermostat reporting its heat setpoint, which the platform keeps to a
+    // tenth of a degree C
+    function report(fahrenheit) {
+      Device.connection.receiveValueChange({
+        'base:address': dev.attr('base:address'),
+        [heat]: Math.round(temperatureConverter(fahrenheit, 'C') * 10) / 10,
+      });
+    }
+
+    // The user steps the setpoint, as the controls do
+    function setHeat(fahrenheit) {
+      dev.attr(heat, temperatureConverter(fahrenheit, 'C'));
+    }
+
+    function shownHeat() {
+      return temperatureConverter(dev.attr(heat));
+    }
+
+    it('applies a reported setpoint the user is not changing', function notChanging() {
+      report(70);
+      assert.equal(shownHeat(), 70);
+    });
+
+    it('keeps the setpoint the user is changing when an earlier step is reported', function earlierStep() {
+      setHeat(68);
+      clock.tick(SETPOINT_HOLD_MS - 1000);
+      setHeat(72);
+      clock.tick(5000);
+      report(68);
+      assert.equal(shownHeat(), 72, 'each change restarts the hold');
+    });
+
+    it("takes the report of the user's setpoint and ends the hold", function caughtUp() {
+      setHeat(72);
+      report(72);
+      assert.closeTo(dev.attr(heat), 22.2, 0.0001, 'the reported value replaces the one sent');
+
+      // someone changes it at the thermostat
+      report(70);
+      assert.equal(shownHeat(), 70);
+    });
+
+    it("shows the last report when the user's setpoint is never reported", function neverReported() {
+      setHeat(85);
+      // the thermostat holds it to its maximum
+      report(80);
+      assert.equal(shownHeat(), 85);
+
+      clock.tick(SETPOINT_HOLD_MS);
+      assert.equal(shownHeat(), 80);
+
+      setHeat(75);
+      clock.tick(SETPOINT_HOLD_MS);
+      assert.equal(shownHeat(), 75, 'the hold forgets what it showed');
     });
   });
 });
